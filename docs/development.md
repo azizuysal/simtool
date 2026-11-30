@@ -6,7 +6,7 @@ This guide covers setting up a development environment for SimTool and explains 
 
 ### Prerequisites
 
-- [mise](https://mise.jdx.dev/) with the project's Go 1.27.3 toolchain
+- [mise](https://mise.jdx.dev/) with the project's Go 1.27.4 toolchain
 - macOS 13.0 or later
 - A C compiler from Xcode or the Xcode Command Line Tools; SQLite support requires `CGO_ENABLED=1`, which the Makefile sets automatically
 - Full Xcode and an iOS Simulator runtime when developing iOS support
