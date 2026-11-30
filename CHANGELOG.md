@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Updated Go to 1.27.4 to resolve a `net/http` vulnerability (GO-2026-6859) in the standard library.
+
 ## [1.3.1] - 2026-11-04
 
 ### Fixed
