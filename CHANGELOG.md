@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-11-30
+
 ### Fixed
 - Updated Go to 1.27.4 to resolve a `net/http` vulnerability (GO-2026-6859) in the standard library.
+
+### Changed
+- Updated Bubble Tea to v2.2.0, Lip Gloss to v2.1.1, `charmbracelet/x/ansi` to v0.12.0, `go-sqlite3` to v1.14.53, and `golang.org/x/image`, `golang.org/x/net`, and `golang.org/x/term` to their current releases.
 
 ## [1.3.1] - 2026-11-04
 
