@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Updated Go to 1.27.5 to address security findings in `net/http` and `encoding/json` (GO-2026-7052 and GO-2026-7038).
+
 ## [1.3.2] - 2026-11-30
 
 ### Fixed
