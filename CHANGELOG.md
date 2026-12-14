@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-14
+
 ### Fixed
 - Updated Go to 1.27.5 to address security findings in `net/http` and `encoding/json` (GO-2026-7052 and GO-2026-7038).
+
+### Changed
+- Updated Bubble Tea to v2.3.0, `golang.org/x/image` and `golang.org/x/term` to v0.49.0, and `golang.org/x/net` to v0.65.0.
+- Updated the release workflow to use `sigstore/cosign-installer` v4.1.4.
 
 ## [1.3.2] - 2026-11-30
 
