@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-22
+
+### Fixed
+- Fixed blank or clipped previews when scaling down SVGs whose `viewBox` starts away from the origin.
+
+### Changed
+- Updated Bubble Tea to v2.4.1, `charmbracelet/x/ansi` to v0.12.1, `go-sqlite3` to v1.14.55, `oksvg` to v0.1.0, and `rasterx` to revision `3ef3aeed05cd`.
+
 ## [1.3.3] - 2026-12-14
 
 ### Fixed

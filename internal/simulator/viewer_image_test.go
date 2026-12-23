@@ -263,6 +263,25 @@ func TestReadSVGInfo_LargeHeightConstrainedTriggersScaleDown(t *testing.T) {
 	}
 }
 
+func TestRasterizeSVG_ScalesOffsetViewBox(t *testing.T) {
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="512 512 800 800">
+  <rect x="512" y="512" width="800" height="800" fill="#ff0000"/>
+</svg>`
+	icon, err := oksvg.ReadIconStream(strings.NewReader(svg))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	img, err := rasterizeSVG(icon, 200, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := color.RGBA{R: 255, A: 255}
+	if got := color.RGBAModel.Convert(img.At(100, 100)); got != want {
+		t.Errorf("center pixel = %v, want %v", got, want)
+	}
+}
+
 func TestRasterizeSVG_ClampsOversizedDimensions(t *testing.T) {
 	// Parse any valid SVG into an icon, then ask rasterizeSVG for a
 	// canvas bigger than maxSVGRasterDimension. The helper must clamp
