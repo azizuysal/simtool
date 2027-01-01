@@ -196,12 +196,16 @@ func (m Model) handleBootSimulator(msg bootSimulatorMsg) (Model, tea.Cmd) {
 // handleTick runs on the 2-second periodic tick: refreshes simulator
 // state, re-schedules the next tick, and opportunistically polls the
 // terminal theme for a live switch.
+var tickInterval = 2 * time.Second
+
 func (m Model) handleTick() (Model, tea.Cmd) {
 	cmds := []tea.Cmd{
-		fetchSimulatorsCmd(m.fetcher),
-		tea.Tick(time.Second*2, func(t time.Time) tea.Msg {
+		tea.Tick(tickInterval, func(t time.Time) tea.Msg {
 			return tickMsg(t)
 		}),
+	}
+	if m.viewState == SimulatorListView && m.fetcher != nil {
+		cmds = append(cmds, fetchSimulatorsCmd(m.fetcher))
 	}
 	if cmd := m.checkThemeChange(); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -213,6 +217,7 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 // theme mode when the terminal switches light/dark.
 func (m Model) handleThemeChanged(msg themeChangedMsg) (Model, tea.Cmd) {
 	m.currentThemeMode = msg.newMode
+	simulator.ReloadHighlightStyle()
 	if err := ui.ReloadStyles(); err != nil {
 		return m.flashStatus(fmt.Sprintf("Failed to reload theme: %v", err), 2*time.Second)
 	}
@@ -357,10 +362,14 @@ func (m Model) handlePrepareFile(msg prepareFileMsg) (Model, tea.Cmd) {
 // filters, foreign objects) that the rasterizer cannot render. Returns
 // "" for non-SVG files, missing files, or SVGs with no such features.
 func detectSVGWarning(file *simulator.FileInfo) string {
-	if file == nil || strings.ToLower(filepath.Ext(file.Path)) != ".svg" {
+	if file == nil {
 		return ""
 	}
-	data, err := os.ReadFile(file.Path)
+	previewPath := file.PreviewPath()
+	if strings.ToLower(filepath.Ext(previewPath)) != ".svg" {
+		return ""
+	}
+	data, err := os.ReadFile(previewPath)
 	if err != nil {
 		return ""
 	}
@@ -400,7 +409,14 @@ func (m Model) handleKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleAllAppsSearchInput(msg)
 	}
 
-	action := m.keyMap.GetAction(keyForAction(msg))
+	var preferred []string
+	switch m.viewState {
+	case SimulatorListView:
+		preferred = []string{"boot"}
+	case AppListView, AllAppsView, FileListView:
+		preferred = []string{"open"}
+	}
+	action := m.keyMap.GetActionFor(keyForAction(msg), preferred...)
 
 	// Global quit (ignored in search mode)
 	if action == "quit" {
@@ -473,7 +489,7 @@ func (m Model) handleSimulatorListKey(action string) (tea.Model, tea.Cmd) {
 		m.simList.cursor = 0
 		m.simList.viewport = 0
 		m = m.updateViewport()
-	case "boot", "open":
+	case "boot":
 		filteredSims := m.getFilteredAndSearchedSimulators()
 		if len(filteredSims) > 0 && m.simList.cursor < len(filteredSims) {
 			sim := filteredSims[m.simList.cursor]
@@ -543,7 +559,7 @@ func (m Model) handleAppListKey(action string) (tea.Model, tea.Cmd) {
 			m.appList.cursor = 0
 		}
 		m = m.updateViewport()
-	case "boot", "open":
+	case "open":
 		filteredApps := m.getFilteredAndSearchedApps()
 		if len(filteredApps) > 0 && m.appList.cursor < len(filteredApps) {
 			app := filteredApps[m.appList.cursor]
@@ -602,7 +618,7 @@ func (m Model) handleAllAppsKey(action string) (tea.Model, tea.Cmd) {
 			m.allApps.cursor++
 			m = m.updateViewport()
 		}
-	case "boot", "open":
+	case "open":
 		filteredApps := m.getFilteredAndSearchedAllApps()
 		if len(filteredApps) > 0 && m.allApps.cursor < len(filteredApps) {
 			app := filteredApps[m.allApps.cursor]
@@ -692,7 +708,7 @@ func (m Model) handleFileListKey(action string) (tea.Model, tea.Cmd) {
 	case "end":
 		m.fileList.cursor = len(m.fileList.files) - 1
 		m = m.updateViewport()
-	case "boot", "open":
+	case "open":
 		if len(m.fileList.files) > 0 {
 			file := m.fileList.files[m.fileList.cursor]
 			// Open in Finder - for files, this will reveal them in their containing folder
@@ -742,8 +758,8 @@ func (m Model) handleFileViewerKey(action string) (tea.Model, tea.Cmd) {
 				}
 				m.fileViewer.contentOffset = newOffset
 				m.fileViewer.loading = true
-				// Convert line offset to hex-dump row offset
-				return m, m.fetchFileContentCmd(m.fileViewer.file.PreviewPath(), newOffset/simulator.HexBytesPerLine)
+				// Pass hex-dump line offset directly
+				return m, m.fetchFileContentCmd(m.fileViewer.file.PreviewPath(), newOffset)
 			}
 		case simulator.FileTypeArchive:
 			// Allow scrolling through archive entries

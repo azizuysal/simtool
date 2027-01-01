@@ -19,12 +19,32 @@ var (
 	lexerMutex sync.RWMutex
 
 	// Terminal formatter and style
-	termFormatter chroma.Formatter
-	chromaStyle   *chroma.Style
-
-	// Initialize once
-	initOnce sync.Once
+	styleMutex       sync.RWMutex
+	styleInitialized bool
+	termFormatter    chroma.Formatter
+	chromaStyle      *chroma.Style
 )
+
+func loadChromaStyleLocked() {
+	termFormatter = formatters.Get("terminal16m")
+
+	cfg, err := config.Load()
+	if err != nil {
+		// config.Load returns a valid defaults Config alongside the
+		// error, so cfg is safe to use. Surface the error explicitly.
+		log.Printf("initChromaStyle: config load failed, using defaults: %v", err)
+	}
+
+	themeName := cfg.GetActiveTheme()
+	style, ok := config.ResolveTheme(themeName)
+	if !ok {
+		log.Printf("initChromaStyle: theme %q not found, falling back to github-dark", themeName)
+		style, _ = config.ResolveTheme("github-dark")
+	}
+
+	chromaStyle = style
+	styleInitialized = true
+}
 
 // initChromaStyle initializes the chroma style from config.
 //
@@ -35,25 +55,25 @@ var (
 // recovery path for an unknown theme name — the user can inspect
 // `--list-themes` to see valid names.
 func initChromaStyle() {
-	initOnce.Do(func() {
-		termFormatter = formatters.Get("terminal16m")
+	styleMutex.RLock()
+	initialized := styleInitialized
+	styleMutex.RUnlock()
+	if initialized {
+		return
+	}
+	styleMutex.Lock()
+	defer styleMutex.Unlock()
+	if styleInitialized {
+		return
+	}
+	loadChromaStyleLocked()
+}
 
-		cfg, err := config.Load()
-		if err != nil {
-			// config.Load returns a valid defaults Config alongside the
-			// error, so cfg is safe to use. Surface the error explicitly.
-			log.Printf("initChromaStyle: config load failed, using defaults: %v", err)
-		}
-
-		themeName := cfg.GetActiveTheme()
-		style, ok := config.ResolveTheme(themeName)
-		if !ok {
-			log.Printf("initChromaStyle: theme %q not found, falling back to github-dark", themeName)
-			style, _ = config.ResolveTheme("github-dark")
-		}
-
-		chromaStyle = style
-	})
+// ReloadHighlightStyle refreshes the chroma formatter and style from config.
+func ReloadHighlightStyle() {
+	styleMutex.Lock()
+	defer styleMutex.Unlock()
+	loadChromaStyleLocked()
 }
 
 // GetSyntaxHighlightedLine returns a syntax highlighted version of a line
@@ -99,12 +119,16 @@ func GetSyntaxHighlightedLineWithLang(line string, fileExt string, detectedLang 
 
 	// Format the tokens
 	var buf bytes.Buffer
-	if termFormatter == nil || chromaStyle == nil {
+	styleMutex.RLock()
+	formatter := termFormatter
+	style := chromaStyle
+	styleMutex.RUnlock()
+	if formatter == nil || style == nil {
 		// Formatter or style not initialized properly
 		return line
 	}
 
-	err = termFormatter.Format(&buf, chromaStyle, iterator)
+	err = formatter.Format(&buf, style, iterator)
 	if err != nil {
 		return line
 	}

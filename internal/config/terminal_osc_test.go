@@ -1,7 +1,10 @@
 package config
 
 import (
+	"os"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseOSC11Response(t *testing.T) {
@@ -74,4 +77,78 @@ func TestIsColorDark_WrongChannelCount(t *testing.T) {
 	if !IsColorDark("rgb:ff/ff") {
 		t.Error("IsColorDark on 2-channel input returned false, want true (safe default)")
 	}
+}
+
+func TestReadOSC11Response_Pipe(t *testing.T) {
+	t.Run("reads until ST terminator", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close() }()
+		defer func() { _ = w.Close() }()
+		want := "\x1b]11;rgb:1111/2222/3333\x1b\\"
+		if _, err := w.WriteString(want); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readOSC11Response(int(r.Fd()), 200*time.Millisecond)
+		if err != nil {
+			t.Fatalf("readOSC11Response error = %v", err)
+		}
+		if string(got) != want {
+			t.Fatalf("got %q, want %q", string(got), want)
+		}
+	})
+
+	t.Run("reads until BEL terminator", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close() }()
+		defer func() { _ = w.Close() }()
+		want := "\x1b]11;rgb:aaaa/bbbb/cccc\x07"
+		if _, err := w.WriteString(want); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readOSC11Response(int(r.Fd()), 200*time.Millisecond)
+		if err != nil {
+			t.Fatalf("readOSC11Response error = %v", err)
+		}
+		if string(got) != want {
+			t.Fatalf("got %q, want %q", string(got), want)
+		}
+	})
+
+	t.Run("times out without blocking", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close() }()
+		defer func() { _ = w.Close() }()
+		_, err = readOSC11Response(int(r.Fd()), 20*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "timeout") {
+			t.Fatalf("expected timeout error, got %v", err)
+		}
+	})
+
+	t.Run("caps response at 256 bytes", func(t *testing.T) {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close() }()
+		defer func() { _ = w.Close() }()
+		if _, err := w.WriteString(strings.Repeat("x", 300)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readOSC11Response(int(r.Fd()), 200*time.Millisecond)
+		if err != nil {
+			t.Fatalf("readOSC11Response error = %v", err)
+		}
+		if len(got) != 256 {
+			t.Fatalf("got %d bytes, want 256", len(got))
+		}
+	})
 }

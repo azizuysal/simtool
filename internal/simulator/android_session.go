@@ -56,6 +56,7 @@ type AndroidSession struct {
 	closed   bool
 	starting map[string]*androidStart
 	owned    map[string]*ownedAndroidEmulator
+	serials  map[string]string
 }
 
 type androidStart struct {
@@ -120,6 +121,7 @@ func newAndroidSession(deps androidSessionDeps) *AndroidSession {
 		cancel:   cancel,
 		starting: make(map[string]*androidStart),
 		owned:    make(map[string]*ownedAndroidEmulator),
+		serials:  make(map[string]string),
 	}
 }
 
@@ -148,6 +150,13 @@ func (s *AndroidSession) List(ctx context.Context) ([]AndroidDevice, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	for avd, cached := range s.serials {
+		if running[avd] != cached {
+			delete(s.serials, avd)
+		}
+	}
+	s.mu.Unlock()
 
 	devices := make(map[string]AndroidDevice, len(avds)+len(running))
 	for _, name := range avds {
@@ -193,6 +202,10 @@ func (s *AndroidSession) Ensure(ctx context.Context, avd string) (string, error)
 		s.mu.Unlock()
 		return "", errors.New("the Android session is closed")
 	}
+	if serial := s.serials[avd]; serial != "" {
+		s.mu.Unlock()
+		return serial, nil
+	}
 	if start := s.starting[avd]; start != nil {
 		s.mu.Unlock()
 		select {
@@ -209,6 +222,14 @@ func (s *AndroidSession) Ensure(ctx context.Context, avd string) (string, error)
 	serial, err := s.ensure(ctx, avd)
 
 	s.mu.Lock()
+	if err == nil && serial != "" {
+		if s.serials == nil {
+			s.serials = make(map[string]string)
+		}
+		s.serials[avd] = serial
+	} else if err != nil {
+		delete(s.serials, avd)
+	}
 	start.serial = serial
 	start.err = err
 	delete(s.starting, avd)
@@ -243,6 +264,37 @@ func (s *AndroidSession) ensure(ctx context.Context, avd string) (string, error)
 	return serial, nil
 }
 
+func (s *AndroidSession) cachedSerial(avd string) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.serials[avd]
+}
+
+func isADBTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"device offline",
+		"no devices/emulators found",
+		"device not found",
+		"error: closed",
+		"protocol fault",
+		"connection reset",
+		"broken pipe",
+		"more than one device",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return strings.Contains(msg, "device '") && strings.Contains(msg, "' not found")
+}
+
 // Command runs adb with the requested arguments after ensuring the AVD is
 // running and boot complete. Arguments are appended after "-s SERIAL".
 func (s *AndroidSession) Command(ctx context.Context, avd string, args ...string) ([]byte, error) {
@@ -257,6 +309,17 @@ func (s *AndroidSession) Command(ctx context.Context, avd string, args ...string
 	}
 	adbArgs := append([]string{"-s", serial}, args...)
 	output, err := s.deps.command(ctx, s.deps.adbPath, adbArgs...)
+	if err != nil && isADBTransportError(err) {
+		s.mu.Lock()
+		if s.serials[avd] == serial {
+			delete(s.serials, avd)
+		}
+		s.mu.Unlock()
+		if retrySerial, ensureErr := s.Ensure(ctx, avd); ensureErr == nil {
+			retryArgs := append([]string{"-s", retrySerial}, args...)
+			output, err = s.deps.command(ctx, s.deps.adbPath, retryArgs...)
+		}
+	}
 	if err != nil {
 		return output, fmt.Errorf("adb command for %s: %w", avd, err)
 	}
@@ -272,6 +335,7 @@ func (s *AndroidSession) Release(avd string) error {
 	s.mu.Lock()
 	start := s.starting[avd]
 	owned := s.owned[avd]
+	delete(s.serials, avd)
 	s.mu.Unlock()
 	if start != nil {
 		<-start.done
@@ -343,6 +407,7 @@ func (s *AndroidSession) Close() error {
 	}
 	s.closed = true
 	s.cancel()
+	clear(s.serials)
 	owned := make([]*ownedAndroidEmulator, 0, len(s.owned))
 	for _, emulator := range s.owned {
 		owned = append(owned, emulator)
@@ -477,6 +542,7 @@ func (s *AndroidSession) startHeadless(avd string) (*ownedAndroidEmulator, error
 		s.mu.Lock()
 		if s.owned[avd] == owned {
 			delete(s.owned, avd)
+			delete(s.serials, avd)
 		}
 		s.mu.Unlock()
 	}()

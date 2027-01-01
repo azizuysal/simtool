@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/alecthomas/chroma/v2/styles"
@@ -14,24 +13,24 @@ import (
 // resetChromaInit clears the cached chroma state so initChromaStyle
 // runs its body again on the next call. Only valid in tests that do
 // not run in parallel.
-//
-// sync.Once embeds sync.noCopy, so we can't snapshot it by value;
-// instead we zero it and let the cleanup also zero it after the test,
-// which is sound because no other goroutine touches these package
-// variables in the test binary.
 func resetChromaInit(t *testing.T) {
 	t.Helper()
+	styleMutex.Lock()
 	prevStyle := chromaStyle
 	prevFormatter := termFormatter
+	prevInitialized := styleInitialized
 
-	initOnce = sync.Once{}
+	styleInitialized = false
 	chromaStyle = nil
 	termFormatter = nil
+	styleMutex.Unlock()
 
 	t.Cleanup(func() {
-		initOnce = sync.Once{}
+		styleMutex.Lock()
+		styleInitialized = prevInitialized
 		chromaStyle = prevStyle
 		termFormatter = prevFormatter
+		styleMutex.Unlock()
 	})
 }
 
@@ -155,5 +154,34 @@ dark_theme = "swapoff"
 	}
 	if strings.Contains(buf.String(), "not found") {
 		t.Errorf("log output = %q, want no fallback warning", buf.String())
+	}
+}
+
+func TestReloadHighlightStyle_UpdatesCachedTheme(t *testing.T) {
+	t.Setenv("SIMTOOL_THEME_MODE", "dark")
+	writeConfig(t, `
+[theme]
+mode = "dark"
+dark_theme = "monokai"
+`)
+	resetChromaInit(t)
+	initChromaStyle()
+
+	writeConfig(t, `
+[theme]
+mode = "dark"
+dark_theme = "dracula"
+`)
+	ReloadHighlightStyle()
+
+	want := styles.Get("dracula")
+	if want == nil {
+		t.Skip("dracula not registered in this chroma build")
+	}
+	styleMutex.RLock()
+	got := chromaStyle
+	styleMutex.RUnlock()
+	if got != want {
+		t.Errorf("chromaStyle = %v, want dracula %v", got, want)
 	}
 }

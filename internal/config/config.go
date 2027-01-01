@@ -283,47 +283,51 @@ func (c *Config) merge(user *Config) {
 		c.Startup.InitialView = user.Startup.InitialView
 	}
 
-	// Merge key settings - only override if user has specified keys
-	if len(user.Keys.Up) > 0 {
+	// Merge key settings - override whenever the user defined a key list
+	// (including an explicit empty slice [] to disable a shortcut).
+	if user.Keys.Up != nil {
 		c.Keys.Up = user.Keys.Up
 	}
-	if len(user.Keys.Down) > 0 {
+	if user.Keys.Down != nil {
 		c.Keys.Down = user.Keys.Down
 	}
-	if len(user.Keys.Left) > 0 {
+	if user.Keys.Left != nil {
 		c.Keys.Left = user.Keys.Left
 	}
-	if len(user.Keys.Right) > 0 {
+	if user.Keys.Right != nil {
 		c.Keys.Right = user.Keys.Right
 	}
-	if len(user.Keys.Home) > 0 {
+	if user.Keys.Home != nil {
 		c.Keys.Home = user.Keys.Home
 	}
-	if len(user.Keys.End) > 0 {
+	if user.Keys.End != nil {
 		c.Keys.End = user.Keys.End
 	}
-	if len(user.Keys.Quit) > 0 {
+	if user.Keys.Quit != nil {
 		c.Keys.Quit = user.Keys.Quit
 	}
-	if len(user.Keys.Boot) > 0 {
+	if user.Keys.Boot != nil {
 		c.Keys.Boot = user.Keys.Boot
 	}
-	if len(user.Keys.Open) > 0 {
+	if user.Keys.Open != nil {
 		c.Keys.Open = user.Keys.Open
 	}
-	if len(user.Keys.Filter) > 0 {
+	if user.Keys.Filter != nil {
 		c.Keys.Filter = user.Keys.Filter
 	}
-	if len(user.Keys.Search) > 0 {
+	if user.Keys.Platform != nil {
+		c.Keys.Platform = user.Keys.Platform
+	}
+	if user.Keys.Search != nil {
 		c.Keys.Search = user.Keys.Search
 	}
-	if len(user.Keys.Escape) > 0 {
+	if user.Keys.Escape != nil {
 		c.Keys.Escape = user.Keys.Escape
 	}
-	if len(user.Keys.Enter) > 0 {
+	if user.Keys.Enter != nil {
 		c.Keys.Enter = user.Keys.Enter
 	}
-	if len(user.Keys.Backspace) > 0 {
+	if user.Keys.Backspace != nil {
 		c.Keys.Backspace = user.Keys.Backspace
 	}
 }

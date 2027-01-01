@@ -18,7 +18,11 @@ import (
 	"time"
 )
 
-const androidPathPrefix = "/@android/"
+const (
+	androidPathPrefix       = "/@android/"
+	maxAndroidTransferBytes = 256 << 20
+	maxAndroidLabelAPKBytes = 16 << 20
+)
 
 var androidPackagePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$`)
 
@@ -85,6 +89,13 @@ func (b *DeviceBrowser) androidPackages(ctx context.Context, avd string) ([]stri
 }
 
 func (b *DeviceBrowser) androidApps(ctx context.Context, avd string) ([]App, error) {
+	b.mu.Lock()
+	for key := range b.androidRoot {
+		if strings.HasPrefix(key, avd+"\x00") {
+			delete(b.androidRoot, key)
+		}
+	}
+	b.mu.Unlock()
 	packages, err := b.androidPackages(ctx, avd)
 	if err != nil {
 		return nil, err
@@ -97,10 +108,14 @@ func (b *DeviceBrowser) androidApps(ctx context.Context, avd string) ([]App, err
 			return apps, err
 		}
 		app := App{Platform: "android", Name: pkg, BundleID: pkg, Container: androidContainer(avd, pkg), Access: "Private data restricted"}
+		hasDirectLabel := false
 		for _, line := range strings.Split(string(out), "\n") {
 			line = strings.TrimSpace(line)
 			if value, ok := strings.CutPrefix(line, "versionName="); ok {
 				app.Version = value
+			} else if value, ok := strings.CutPrefix(line, "nonLocalizedLabel="); ok && value != "" && value != "null" {
+				app.Name = value
+				hasDirectLabel = true
 			}
 		}
 		if app.Version == "" {
@@ -115,6 +130,8 @@ func (b *DeviceBrowser) androidApps(ctx context.Context, avd string) ([]App, err
 		if err != nil {
 			return apps, err
 		}
+		var baseAPK string
+		var baseAPKSize int64
 		for _, apk := range apks {
 			info, err := b.androidStat(ctx, avd, "", apk)
 			if err != nil {
@@ -125,32 +142,56 @@ func (b *DeviceBrowser) androidApps(ctx context.Context, avd string) ([]App, err
 				app.ModTime = info.ModifiedAt
 			}
 			if path.Base(apk) == "base.apk" {
+				baseAPK = apk
+				baseAPKSize = info.Size
 				app.Path = app.Container + "/apk/base.apk"
 			}
 		}
-		// aapt2 resolves resource-backed display names from the installed APK.
-		if aapt := b.aapt; aapt != "" && app.Path != "" {
-			local, err := b.Prepare(app.Path)
-			if err != nil {
-				warnings = append(warnings, fmt.Errorf("%s label: %w", pkg, err))
-				apps = append(apps, app)
-				continue
-			}
-			badging, err := exec.CommandContext(ctx, aapt, "dump", "badging", local).Output()
-			if err != nil {
-				warnings = append(warnings, fmt.Errorf("%s label: %w", pkg, err))
-				apps = append(apps, app)
-				continue
-			}
-			for _, line := range strings.Split(string(badging), "\n") {
-				if value, ok := strings.CutPrefix(line, "application-label:'"); ok {
-					app.Name = strings.TrimSuffix(value, "'")
-					break
+		// aapt2 resolves resource-backed display names when dumpsys has no literal label.
+		if !hasDirectLabel && b.aapt != "" && baseAPK != "" {
+			labelKey := androidID(avd) + baseAPK
+			b.mu.Lock()
+			cachedLabel, found := b.labels[labelKey]
+			b.mu.Unlock()
+			if found {
+				if cachedLabel != "" {
+					app.Name = cachedLabel
 				}
-				if value, ok := strings.CutPrefix(line, "application: label='"); ok {
-					if label, _, found := strings.Cut(value, "' icon='"); found && label != "" {
-						app.Name = label
+			} else if baseAPKSize <= maxAndroidLabelAPKBytes {
+				b.previewMu.Lock()
+				local, err := b.prepareAPKAt(ctx, avd, baseAPK, maxAndroidLabelAPKBytes)
+				b.previewMu.Unlock()
+				if err != nil {
+					warnings = append(warnings, fmt.Errorf("%s label: %w", pkg, err))
+					apps = append(apps, app)
+					continue
+				}
+				badging, err := exec.CommandContext(ctx, b.aapt, "dump", "badging", local).Output()
+				if err != nil {
+					warnings = append(warnings, fmt.Errorf("%s label: %w", pkg, err))
+					apps = append(apps, app)
+					continue
+				}
+				resolved := ""
+				for _, line := range strings.Split(string(badging), "\n") {
+					if value, ok := strings.CutPrefix(line, "application-label:'"); ok {
+						resolved = strings.TrimSuffix(value, "'")
+						break
 					}
+					if value, ok := strings.CutPrefix(line, "application: label='"); ok {
+						if label, _, foundLabel := strings.Cut(value, "' icon='"); foundLabel && label != "" {
+							resolved = label
+						}
+					}
+				}
+				b.mu.Lock()
+				if b.labels == nil {
+					b.labels = make(map[string]string)
+				}
+				b.labels[labelKey] = resolved
+				b.mu.Unlock()
+				if resolved != "" {
+					app.Name = resolved
 				}
 			}
 		}
@@ -214,16 +255,43 @@ func (b *DeviceBrowser) androidAPKs(ctx context.Context, avd, pkg string) ([]str
 func (b *DeviceBrowser) androidDataCommand(ctx context.Context, p androidPath, script string) ([]byte, error) {
 	root := "/data/user/0/" + p.pkg
 	safeScript := "cd " + shellQuote(root) + " && " + script
-	command := "run-as " + shellQuote(p.pkg) + " sh -c " + shellQuote(safeScript)
-	identity, err := b.androidShell(ctx, p.avd, "id -u")
-	if err != nil {
-		return nil, err
+	serial := b.android.cachedSerial(p.avd)
+	rootKey := p.avd + "\x00" + serial
+	var isRoot bool
+	var ok bool
+	if serial != "" {
+		b.mu.Lock()
+		isRoot, ok = b.androidRoot[rootKey]
+		b.mu.Unlock()
 	}
-	if strings.TrimSpace(string(identity)) == "0" {
+	if !ok {
+		identity, err := b.androidShell(ctx, p.avd, "id -u")
+		if err != nil {
+			return nil, err
+		}
+		isRoot = strings.TrimSpace(string(identity)) == "0"
+		serial = b.android.cachedSerial(p.avd)
+		if serial != "" {
+			rootKey = p.avd + "\x00" + serial
+			b.mu.Lock()
+			if b.androidRoot == nil {
+				b.androidRoot = make(map[string]bool)
+			}
+			b.androidRoot[rootKey] = isRoot
+			b.mu.Unlock()
+		}
+	}
+	command := "run-as " + shellQuote(p.pkg) + " sh -c " + shellQuote(safeScript)
+	if isRoot {
 		command = "sh -c " + shellQuote(safeScript)
 	}
 	out, err := b.androidShell(ctx, p.avd, command)
 	if err != nil {
+		if isRoot && serial != "" {
+			b.mu.Lock()
+			delete(b.androidRoot, rootKey)
+			b.mu.Unlock()
+		}
 		return nil, fmt.Errorf("private data for %s is unavailable; use a debuggable app or an emulator with root already enabled: %w", p.pkg, err)
 	}
 	return out, nil
@@ -367,6 +435,10 @@ func (b *DeviceBrowser) androidStat(ctx context.Context, avd, pkg, name string) 
 }
 
 func (b *DeviceBrowser) androidRead(ctx context.Context, p androidPath, remote string) ([]byte, error) {
+	return b.androidReadLimited(ctx, p, remote, maxAndroidTransferBytes)
+}
+
+func (b *DeviceBrowser) androidReadLimited(ctx context.Context, p androidPath, remote string, maxBytes int64) ([]byte, error) {
 	info, err := b.androidStat(ctx, p.avd, p.pkg, remote)
 	if err != nil {
 		return nil, err
@@ -374,10 +446,10 @@ func (b *DeviceBrowser) androidRead(ctx context.Context, p androidPath, remote s
 	if info.IsDirectory {
 		return nil, errors.New("cannot preview a directory")
 	}
-	if info.Size > 256<<20 {
-		return nil, errors.New("the Android preview exceeds the 256 MiB transfer limit")
+	if info.Size > maxBytes {
+		return nil, fmt.Errorf("the Android preview exceeds the %d MiB transfer limit", maxBytes>>20)
 	}
-	command := "[ -f " + shellQuote(remote) + " ] && head -c 268435457 " + shellQuote(remote)
+	command := "[ -f " + shellQuote(remote) + " ] && head -c " + strconv.FormatInt(maxBytes+1, 10) + " " + shellQuote(remote)
 	var data []byte
 	if p.pkg == "" {
 		data, err = b.androidShell(ctx, p.avd, command)
@@ -387,10 +459,34 @@ func (b *DeviceBrowser) androidRead(ctx context.Context, p androidPath, remote s
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > 256<<20 {
-		return nil, errors.New("the Android preview exceeds the 256 MiB transfer limit")
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("the Android preview exceeds the %d MiB transfer limit", maxBytes>>20)
 	}
 	return data, nil
+}
+
+func (b *DeviceBrowser) prepareAPKAt(ctx context.Context, avd, remote string, maxBytes int64) (string, error) {
+	// Package Manager installs each APK version in a new directory.
+	cacheKey := androidID(avd) + remote
+	if local, ok := b.prepared[cacheKey]; ok {
+		return local, nil
+	}
+	dir, err := os.MkdirTemp(b.cache, "preview-")
+	if err != nil {
+		return "", err
+	}
+	local := filepath.Join(dir, path.Base(remote))
+	data, err := b.androidReadLimited(ctx, androidPath{avd: avd}, remote, maxBytes)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	if err := os.WriteFile(local, data, 0600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	b.prepared[cacheKey] = local
+	return local, nil
 }
 
 func (b *DeviceBrowser) androidPrepare(ctx context.Context, name string) (string, error) {
@@ -401,14 +497,12 @@ func (b *DeviceBrowser) androidPrepare(ctx context.Context, name string) (string
 	if p.relative == "" {
 		return "", errors.New("select an Android file to preview")
 	}
-	remote := p.relative
-	cacheKey := ""
 	if p.area == "apk" {
 		paths, err := b.androidAPKs(ctx, p.avd, p.pkg)
 		if err != nil {
 			return "", err
 		}
-		remote = ""
+		remote := ""
 		for _, apk := range paths {
 			if path.Base(apk) == p.relative {
 				remote = apk
@@ -418,13 +512,9 @@ func (b *DeviceBrowser) androidPrepare(ctx context.Context, name string) (string
 		if remote == "" {
 			return "", os.ErrNotExist
 		}
-		// Package Manager installs each APK version in a new directory.
-		cacheKey = androidID(p.avd) + remote
-		if local, ok := b.prepared[cacheKey]; ok {
-			return local, nil
-		}
-		p.pkg = ""
+		return b.prepareAPKAt(ctx, p.avd, remote, maxAndroidTransferBytes)
 	}
+	remote := p.relative
 	dir, err := os.MkdirTemp(b.cache, "preview-")
 	if err != nil {
 		return "", err
@@ -441,9 +531,6 @@ func (b *DeviceBrowser) androidPrepare(ctx context.Context, name string) (string
 		if err := b.androidDatabaseCopy(ctx, p, remote, local, data); err != nil {
 			return "", err
 		}
-	}
-	if cacheKey != "" {
-		b.prepared[cacheKey] = local
 	}
 	return local, nil
 }

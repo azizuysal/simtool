@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -466,5 +467,84 @@ func TestOfflineRefreshDuringBootPreservesDeviceList(t *testing.T) {
 	updated, cmd := model.handleFetchSimulators(fetchSimulatorsMsg{err: errors.New("emulator is offline during startup")})
 	if updated.err != nil || len(updated.simList.simulators) != 1 || !updated.simList.booting || cmd == nil {
 		t.Fatal("transient offline refresh replaced the booting device list")
+	}
+}
+
+func TestDetectSVGWarning_UsesPreviewPath(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "icon.svg")
+	if err := os.WriteFile(local, []byte(`<svg><foreignObject></foreignObject></svg>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := &simulator.FileInfo{Name: "icon.svg", Path: "/@android/abc/com.example/data/icon.svg", LocalPath: local}
+	warning := detectSVGWarning(file)
+	if !strings.Contains(warning, "foreign objects") {
+		t.Fatalf("expected SVG warning from LocalPath, got %q", warning)
+	}
+}
+
+type countingFetcher struct {
+	*mockFetcher
+	calls int
+}
+
+func (f *countingFetcher) Fetch() ([]simulator.Item, error) {
+	f.calls++
+	return nil, nil
+}
+
+func (f *countingFetcher) FetchSimulators() ([]simulator.Simulator, error) {
+	f.calls++
+	return nil, nil
+}
+
+func runCmdMessages(cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		var out []tea.Msg
+		for _, c := range batch {
+			out = append(out, runCmdMessages(c)...)
+		}
+		return out
+	}
+	return []tea.Msg{msg}
+}
+
+func TestHandleTick_PollsOnlyInSimulatorListView(t *testing.T) {
+	prev := tickInterval
+	tickInterval = time.Millisecond
+	t.Cleanup(func() { tickInterval = prev })
+	t.Setenv("SIMTOOL_THEME_MODE", "dark")
+
+	fetcher := &countingFetcher{mockFetcher: &mockFetcher{}}
+	otherView := Model{viewState: FileListView, fetcher: fetcher, currentThemeMode: "dark"}
+	_, otherCmd := otherView.handleTick()
+	if otherCmd == nil {
+		t.Fatal("expected tick command to stay scheduled")
+	}
+	for _, msg := range runCmdMessages(otherCmd) {
+		if _, isFetch := msg.(fetchSimulatorsMsg); isFetch {
+			t.Fatal("unexpected simulator fetch outside SimulatorListView")
+		}
+	}
+	if fetcher.calls != 0 {
+		t.Fatalf("expected 0 fetches outside SimulatorListView, got %d", fetcher.calls)
+	}
+
+	listView := Model{viewState: SimulatorListView, fetcher: fetcher, currentThemeMode: "dark"}
+	_, listCmd := listView.handleTick()
+	if listCmd == nil {
+		t.Fatal("expected tick command in SimulatorListView")
+	}
+	sawFetch := false
+	for _, msg := range runCmdMessages(listCmd) {
+		if _, isFetch := msg.(fetchSimulatorsMsg); isFetch {
+			sawFetch = true
+		}
+	}
+	if !sawFetch || fetcher.calls != 1 {
+		t.Fatalf("expected 1 simulator fetch in SimulatorListView, sawFetch=%v calls=%d", sawFetch, fetcher.calls)
 	}
 }

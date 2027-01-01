@@ -233,3 +233,57 @@ func containsCommand(commands []string, prefix string) bool {
 	}
 	return false
 }
+
+func TestAndroidAppsUsesNonLocalizedLabelAndCachesRootCheck(t *testing.T) {
+	idCalls := 0
+	apkReads := 0
+	browser := newAndroidDataTestBrowser(t, func(command string) ([]byte, error) {
+		switch {
+		case command == "cmd package list packages -3 --user 0":
+			return []byte("package:com.example.one\npackage:com.example.two\n"), nil
+		case strings.HasPrefix(command, "dumpsys package 'com.example.one'"):
+			return []byte("versionName=1.0\nnonLocalizedLabel=Direct Label\n"), nil
+		case strings.HasPrefix(command, "dumpsys package 'com.example.two'"):
+			return []byte("versionName=2.0\n"), nil
+		case command == "id -u":
+			idCalls++
+			return []byte("2000\n"), nil
+		case strings.Contains(command, "run-as "):
+			return []byte("/data/user/0\n"), nil
+		case strings.HasPrefix(command, "pm path --user 0 'com.example.one'"):
+			return []byte("package:/data/app/one/base.apk\n"), nil
+		case strings.HasPrefix(command, "pm path --user 0 'com.example.two'"):
+			return []byte("package:/data/app/two/base.apk\n"), nil
+		case strings.Contains(command, "/data/app/one/base.apk"):
+			return []byte("81a4 1024 100\n"), nil
+		case strings.Contains(command, "/data/app/two/base.apk"):
+			if strings.Contains(command, "head -c") {
+				apkReads++
+			}
+			return []byte("81a4 20000000 100\n"), nil
+		default:
+			return nil, fmt.Errorf("unexpected command %q", command)
+		}
+	})
+	browser.aapt = "/nonexistent/aapt2"
+	apps, err := browser.androidApps(context.Background(), "Pixel")
+	if err != nil {
+		t.Fatalf("androidApps error = %v", err)
+	}
+	if idCalls != 1 {
+		t.Fatalf("expected id -u to be cached per (avd, serial), got %d calls", idCalls)
+	}
+	if apkReads != 0 {
+		t.Fatalf("expected oversized base.apk (>16 MiB) not to be read for label, got %d reads", apkReads)
+	}
+	found := map[string]string{}
+	for _, app := range apps {
+		found[app.BundleID] = app.Name
+	}
+	if found["com.example.one"] != "Direct Label" {
+		t.Fatalf("expected nonLocalizedLabel, got %q", found["com.example.one"])
+	}
+	if found["com.example.two"] != "com.example.two" {
+		t.Fatalf("expected package fallback name for oversized APK, got %q", found["com.example.two"])
+	}
+}

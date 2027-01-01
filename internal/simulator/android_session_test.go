@@ -384,3 +384,55 @@ func (s *AndroidSession) ownedCount() int {
 	defer s.mu.Unlock()
 	return len(s.owned)
 }
+
+func TestAndroidSessionCachesSerialAndInvalidatesOnlyOnTransportError(t *testing.T) {
+	fake := &fakeAndroid{avds: []string{"Pixel"}, running: map[string]string{"Pixel": "emulator-5554"}, booted: true}
+	session := newTestAndroidSession(fake, nil)
+	defer func() { _ = session.Close() }()
+
+	listCalls := 0
+	runAsCalls := 0
+	base := session.deps.command
+	session.deps.command = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "adb" && len(args) == 2 && args[0] == "devices" && args[1] == "-l" {
+			listCalls++
+		}
+		if name == "adb" && len(args) >= 4 && args[2] == "shell" && args[3] == "run-as" {
+			runAsCalls++
+			return nil, errors.New("run-as: package not debuggable")
+		}
+		if name == "adb" && len(args) >= 4 && args[2] == "shell" && args[3] == "flaky" {
+			if args[1] == "emulator-5554" {
+				fake.mu.Lock()
+				fake.running["Pixel"] = "emulator-5556"
+				fake.mu.Unlock()
+				return nil, errors.New("error: device 'emulator-5554' not found")
+			}
+			return []byte("ok\n"), nil
+		}
+		return base(ctx, name, args...)
+	}
+
+	if _, err := session.Ensure(context.Background(), "Pixel"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Ensure(context.Background(), "Pixel"); err != nil {
+		t.Fatal(err)
+	}
+	if listCalls != 1 {
+		t.Fatalf("expected cached serial to avoid second adb devices call, got %d", listCalls)
+	}
+	if _, err := session.Command(context.Background(), "Pixel", "shell", "run-as"); err == nil {
+		t.Fatal("expected run-as error")
+	}
+	if runAsCalls != 1 || listCalls != 1 {
+		t.Fatalf("run-as failure must not invalidate or retry serial: runAsCalls=%d listCalls=%d", runAsCalls, listCalls)
+	}
+	out, err := session.Command(context.Background(), "Pixel", "shell", "flaky")
+	if err != nil || strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("expected transport error retry to succeed, out=%q err=%v", string(out), err)
+	}
+	if listCalls != 2 {
+		t.Fatalf("expected exactly one rediscovery after transport error, got %d", listCalls)
+	}
+}

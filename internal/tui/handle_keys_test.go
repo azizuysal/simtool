@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -758,6 +760,51 @@ func TestHandleFileViewerKey_Up_Binary_LoadsPreviousChunk(t *testing.T) {
 	}
 	if cmd == nil {
 		t.Error("expected fetchFileContentCmd")
+	}
+}
+
+func TestHandleFileViewerKey_Up_Binary_AppliesFetchedChunk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sample.bin")
+	data := bytes.Repeat([]byte{0x00, 0xFF}, 8192)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatalf("write binary fixture: %v", err)
+	}
+
+	file := simulator.FileInfo{Path: path}
+	m := Model{
+		viewState: FileViewerView,
+		fileViewer: fileViewerState{
+			file:            &file,
+			content:         &simulator.FileContent{Type: simulator.FileTypeBinary, BinaryData: data[512*simulator.HexBytesPerLine:], BinaryOffset: int64(512 * simulator.HexBytesPerLine), TotalSize: int64(len(data))},
+			contentViewport: 0,
+			contentOffset:   512,
+		},
+		height: 30,
+	}
+
+	got, cmd := m.handleFileViewerKey("up")
+	gm := asModel(t, got)
+	if cmd == nil {
+		t.Fatal("expected fetchFileContentCmd")
+	}
+	msg, ok := cmd().(fetchFileContentMsg)
+	if !ok {
+		t.Fatalf("cmd returned %T, want fetchFileContentMsg", msg)
+	}
+	if msg.offset != 256 {
+		t.Fatalf("msg.offset = %d, want 256", msg.offset)
+	}
+
+	updated, _ := gm.Update(msg)
+	final := asModel(t, updated)
+	if final.fileViewer.loading {
+		t.Error("fileViewer.loading should be false after fetched chunk is applied")
+	}
+	if final.fileViewer.contentOffset != 256 {
+		t.Errorf("contentOffset = %d, want 256", final.fileViewer.contentOffset)
+	}
+	if final.fileViewer.content.BinaryOffset != int64(256*simulator.HexBytesPerLine) {
+		t.Errorf("BinaryOffset = %d, want %d", final.fileViewer.content.BinaryOffset, 256*simulator.HexBytesPerLine)
 	}
 }
 

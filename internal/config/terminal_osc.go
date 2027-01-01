@@ -1,11 +1,14 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -37,31 +40,64 @@ func QueryTerminalBackgroundColor() (string, error) {
 	_, _ = fmt.Fprintf(os.Stdout, "\033]11;?\033\\")
 	_ = os.Stdout.Sync()
 
-	// Read response with timeout
-	responseChan := make(chan []byte, 1)
-	errorChan := make(chan error, 1)
-
-	go func() {
-		buf := make([]byte, 256)
-		n, err := os.Stdin.Read(buf)
-		if err != nil {
-			errorChan <- err
-		} else {
-			responseChan <- buf[:n]
-		}
-	}()
-
-	select {
-	case response := <-responseChan:
-		// Restore terminal before processing
-		_ = term.Restore(int(os.Stdin.Fd()), oldState)
-		return parseOSC11Response(string(response)), nil
-	case err := <-errorChan:
+	response, err := readOSC11Response(int(os.Stdin.Fd()), 200*time.Millisecond)
+	if err != nil {
 		return "", err
-	case <-time.After(200 * time.Millisecond):
-		// Many terminals don't support OSC 11
-		return "", fmt.Errorf("timeout waiting for response")
 	}
+	_ = term.Restore(int(os.Stdin.Fd()), oldState)
+	return parseOSC11Response(string(response)), nil
+}
+
+// readOSC11Response reads up to 256 bytes from fd using poll so timeouts never
+// leave a blocked goroutine holding stdin.
+func readOSC11Response(fd int, timeout time.Duration) ([]byte, error) {
+	const maxBytes = 256
+	deadline := time.Now().Add(timeout)
+	var out []byte
+	buf := make([]byte, maxBytes)
+	pollFds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+
+	for len(out) < maxBytes {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if len(out) > 0 {
+				return out, nil
+			}
+			return nil, fmt.Errorf("timeout waiting for response")
+		}
+		waitMS := int((remaining + time.Millisecond - 1) / time.Millisecond)
+		n, err := unix.Poll(pollFds, waitMS)
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			return nil, err
+		}
+		if n == 0 {
+			if len(out) > 0 {
+				return out, nil
+			}
+			return nil, fmt.Errorf("timeout waiting for response")
+		}
+		readN, err := unix.Read(fd, buf[:maxBytes-len(out)])
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			return nil, err
+		}
+		if readN == 0 {
+			if len(out) == 0 {
+				return nil, fmt.Errorf("unexpected EOF waiting for response")
+			}
+			return out, nil
+		}
+		out = append(out, buf[:readN]...)
+		if bytes.IndexByte(out, '\x07') >= 0 || bytes.Contains(out, []byte("\x1b\\")) {
+			return out, nil
+		}
+	}
+	return out, nil
 }
 
 // parseOSC11Response parses the OSC 11 response

@@ -63,13 +63,13 @@ jobs:
           path: homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
 
-      - name: Update Homebrew source formula
+      - name: Update Homebrew formula
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          source_archive="dist/simtool_${RELEASE_TAG#v}_source.tar.gz"
-          source_sha=$(shasum -a 256 "$source_archive" | awk '{print $1}')
-          bash scripts/homebrew-formula.sh "$RELEASE_TAG" "$source_sha" > homebrew-tap/Formula/simtool.rb
+          archive="dist/simtool_${RELEASE_TAG#v}_darwin_all.tar.gz"
+          archive_sha=$(shasum -a 256 "$archive" | awk '{print $1}')
+          bash scripts/homebrew-formula.sh "$RELEASE_TAG" "$archive_sha" > homebrew-tap/Formula/simtool.rb
           ruby -c homebrew-tap/Formula/simtool.rb
           cd homebrew-tap
           git config user.name "goreleaserbot"

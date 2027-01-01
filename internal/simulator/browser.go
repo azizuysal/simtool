@@ -26,21 +26,25 @@ type Browser interface {
 // DeviceBrowser owns the Android processes, Finder bridge and private previews
 // for one invocation of SimTool.
 type DeviceBrowser struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	ios       Fetcher
-	android   *AndroidSession
-	platform  string
-	cache     string
-	aapt      string
-	bridge    *FinderBridge
-	mu        sync.Mutex
-	closed    bool
-	work      sync.WaitGroup
-	prepared  map[string]string
-	counts    map[string]int
-	mounts    []string
-	previewMu sync.Mutex
+	ctx         context.Context
+	cancel      context.CancelFunc
+	ios         Fetcher
+	android     *AndroidSession
+	platform    string
+	cache       string
+	aapt        string
+	bridge      *FinderBridge
+	mu          sync.Mutex
+	closed      bool
+	work        sync.WaitGroup
+	prepared    map[string]string
+	counts      map[string]int
+	androidRoot map[string]bool
+	labels      map[string]string
+	mountMu     sync.Mutex
+	mountByRoot map[string]string
+	mounts      []string
+	previewMu   sync.Mutex
 }
 
 func NewBrowser(ctx context.Context, platform string) (*DeviceBrowser, error) {
@@ -48,7 +52,16 @@ func NewBrowser(ctx context.Context, platform string) (*DeviceBrowser, error) {
 		return nil, fmt.Errorf("invalid platform %q: use all, ios or android", platform)
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	b := &DeviceBrowser{ctx: ctx, cancel: cancel, platform: platform, prepared: make(map[string]string), counts: make(map[string]int)}
+	b := &DeviceBrowser{
+		ctx:         ctx,
+		cancel:      cancel,
+		platform:    platform,
+		prepared:    make(map[string]string),
+		counts:      make(map[string]int),
+		androidRoot: make(map[string]bool),
+		labels:      make(map[string]string),
+		mountByRoot: make(map[string]string),
+	}
 	if platform != "android" {
 		if err := exec.CommandContext(ctx, "xcrun", "--find", "simctl").Run(); err == nil {
 			b.ios = NewFetcher()
@@ -281,6 +294,28 @@ func (b *DeviceBrowser) OpenInFinder(name string) error {
 		return err
 	}
 	root := androidContainer(parts.avd, parts.pkg)
+	b.mountMu.Lock()
+	defer b.mountMu.Unlock()
+	b.mu.Lock()
+	if b.mountByRoot == nil {
+		b.mountByRoot = make(map[string]string)
+	}
+	existing := b.mountByRoot[root]
+	b.mu.Unlock()
+	if existing != "" {
+		if mounted, checkErr := isFinderMounted(existing); checkErr == nil && mounted {
+			rel, relErr := filepath.Rel(root, name)
+			if relErr != nil {
+				return relErr
+			}
+			return exec.CommandContext(b.ctx, "open", "-R", filepath.Join(existing, rel)).Run()
+		}
+		b.mu.Lock()
+		if b.mountByRoot[root] == existing {
+			delete(b.mountByRoot, root)
+		}
+		b.mu.Unlock()
+	}
 	b.mu.Lock()
 	if b.bridge == nil {
 		b.bridge, err = NewFinderBridge(b.ctx, func(ctx context.Context, path string) ([]FileInfo, error) { return b.androidFiles(ctx, path) }, func(ctx context.Context, path string) (string, error) {
@@ -302,12 +337,14 @@ func (b *DeviceBrowser) OpenInFinder(name string) error {
 	if err != nil {
 		return err
 	}
-	b.mu.Lock()
-	b.mounts = append(b.mounts, mount)
-	b.mu.Unlock()
 	if _, err := exec.CommandContext(b.ctx, "/sbin/mount_webdav", "-S", "-o", "rdonly", "-v", parts.pkg, address, mount).CombinedOutput(); err != nil {
+		_ = os.RemoveAll(mount)
 		return fmt.Errorf("mount Android folder in Finder: %w", err)
 	}
+	b.mu.Lock()
+	b.mounts = append(b.mounts, mount)
+	b.mountByRoot[root] = mount
+	b.mu.Unlock()
 	rel, err := filepath.Rel(root, name)
 	if err != nil {
 		return err

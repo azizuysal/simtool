@@ -381,3 +381,25 @@ func TestGetSQLiteVersion(t *testing.T) {
 		t.Errorf("version %q does not look like a semver", version)
 	}
 }
+
+func TestGetTableColumns_CompositePrimaryKey(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "composite.db")
+	createTestDB(t, dbPath, `CREATE TABLE memberships (org_id INTEGER, user_id INTEGER, role TEXT, PRIMARY KEY (org_id, user_id))`)
+
+	db, err := sql.Open("sqlite3", dbPath+"?mode=ro")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cols, err := getTableColumns(db, "memberships")
+	if err != nil {
+		t.Fatalf("getTableColumns: %v", err)
+	}
+	if len(cols) != 3 {
+		t.Fatalf("len(cols) = %d, want 3", len(cols))
+	}
+	if !cols[0].PK || !cols[1].PK || cols[2].PK {
+		t.Fatalf("unexpected PK flags: %+v", cols)
+	}
+}

@@ -32,9 +32,6 @@ var (
 )
 
 func main() {
-	// Detect terminal theme before starting TUI
-	config.InitializeThemeDetection()
-
 	// Define command-line flags
 	var (
 		generateConfig bool
@@ -154,6 +151,9 @@ func runTUI(startWithApps bool, platform string) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, fetcher.Close()) }()
+
+	// Detect terminal theme before creating the TUI.
+	config.InitializeThemeDetection()
 
 	// Validate configuration and construct the TUI before creating the debug log.
 	model, err := tui.New(fetcher, startWithApps, platform)

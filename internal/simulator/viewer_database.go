@@ -165,7 +165,7 @@ func getTableColumns(db *sql.DB, tableName string) ([]ColumnInfo, error) {
 			Name:    name,
 			Type:    dataType,
 			NotNull: notNull == 1,
-			PK:      pk == 1,
+			PK:      pk > 0,
 		})
 	}
 

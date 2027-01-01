@@ -56,12 +56,22 @@ func DefaultKeys() KeysConfig {
 type KeyMap struct {
 	// Maps from key string to action
 	bindings map[string]string
+	// Maps from action to normalized keys bound to it
+	actions map[string]map[string]struct{}
+}
+
+func normalizeKey(key string) string {
+	if strings.EqualFold(key, "space") {
+		return " "
+	}
+	return key
 }
 
 // NewKeyMap creates a key mapping from the configuration
 func NewKeyMap(keys KeysConfig) *KeyMap {
 	km := &KeyMap{
 		bindings: make(map[string]string),
+		actions:  make(map[string]map[string]struct{}),
 	}
 
 	// Build the reverse mapping
@@ -87,20 +97,39 @@ func NewKeyMap(keys KeysConfig) *KeyMap {
 // addBindings adds multiple key bindings for an action
 func (km *KeyMap) addBindings(action string, keys []string) {
 	for _, key := range keys {
-		if key != "" {
-			km.bindings[key] = action
+		key = normalizeKey(key)
+		if key == "" {
+			continue
 		}
+		km.bindings[key] = action
+		if km.actions[action] == nil {
+			km.actions[action] = make(map[string]struct{})
+		}
+		km.actions[action][key] = struct{}{}
 	}
 }
 
 // GetAction returns the action for a given key, or empty string if not bound
 func (km *KeyMap) GetAction(key string) string {
+	return km.bindings[normalizeKey(key)]
+}
+
+// GetActionFor returns a preferred action bound to key when one matches,
+// otherwise falling back to GetAction.
+func (km *KeyMap) GetActionFor(key string, preferred ...string) string {
+	key = normalizeKey(key)
+	for _, action := range preferred {
+		if _, ok := km.actions[action][key]; ok {
+			return action
+		}
+	}
 	return km.bindings[key]
 }
 
 // IsKey checks if a key is bound to a specific action
 func (km *KeyMap) IsKey(key string, action string) bool {
-	return km.bindings[key] == action
+	_, ok := km.actions[action][normalizeKey(key)]
+	return ok
 }
 
 // FormatKeys formats multiple keys for display in the UI
@@ -122,7 +151,7 @@ func FormatKeys(keys []string) string {
 			formatted = append(formatted, "←")
 		case "right":
 			formatted = append(formatted, "→")
-		case " ":
+		case " ", "space":
 			formatted = append(formatted, "space")
 		case "ctrl+c":
 			formatted = append(formatted, "Ctrl+C")

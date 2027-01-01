@@ -176,3 +176,26 @@ func TestKeysConfig_FormatKeyAction_EmptyBinding(t *testing.T) {
 		t.Errorf("FormatKeyAction with empty Filter = %q, want empty", got)
 	}
 }
+
+func TestKeyMap_SpaceNormalizationAndViewAwareLookup(t *testing.T) {
+	kc := DefaultKeys()
+	kc.Boot = []string{"Space"}
+	kc.Open = []string{" "}
+	km := NewKeyMap(kc)
+
+	if !km.IsKey(" ", "boot") || !km.IsKey("space", "boot") {
+		t.Error("expected boot to match both literal space and 'space'")
+	}
+	if !km.IsKey(" ", "open") || !km.IsKey("Space", "open") {
+		t.Error("expected open to match both literal space and 'Space'")
+	}
+	if got := km.GetActionFor(" ", "boot"); got != "boot" {
+		t.Errorf("GetActionFor(' ', 'boot') = %q, want 'boot'", got)
+	}
+	if got := km.GetActionFor("space", "open"); got != "open" {
+		t.Errorf("GetActionFor('space', 'open') = %q, want 'open'", got)
+	}
+	if got := km.GetActionFor(" ", "filter"); got != "open" {
+		t.Errorf("GetActionFor fallback = %q, want 'open'", got)
+	}
+}

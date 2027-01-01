@@ -188,3 +188,32 @@ func TestValidate_EmptyFieldsAllowed(t *testing.T) {
 		t.Errorf("empty config failed validation: %v", err)
 	}
 }
+
+func TestLoadFromPath_KeysOverrideAndDisable(t *testing.T) {
+	path := writeTOML(t, `
+[keys]
+platform = ["tab"]
+filter = []
+`)
+	cfg, err := loadFromPath(path)
+	if err != nil {
+		t.Fatalf("loadFromPath: %v", err)
+	}
+	if len(cfg.Keys.Platform) != 1 || cfg.Keys.Platform[0] != "tab" {
+		t.Errorf("Keys.Platform = %#v, want []string{\"tab\"}", cfg.Keys.Platform)
+	}
+	if cfg.Keys.Filter == nil || len(cfg.Keys.Filter) != 0 {
+		t.Errorf("Keys.Filter = %#v, want non-nil empty slice", cfg.Keys.Filter)
+	}
+	km := NewKeyMap(cfg.Keys)
+	if got := km.GetAction("f"); got != "" {
+		t.Errorf("GetAction(\"f\") = %q, want empty (disabled)", got)
+	}
+	if got := km.GetAction("tab"); got != "platform" {
+		t.Errorf("GetAction(\"tab\") = %q, want \"platform\"", got)
+	}
+	// Omitted keys keep their defaults.
+	if len(cfg.Keys.Up) != 2 || cfg.Keys.Up[0] != "up" || cfg.Keys.Up[1] != "k" {
+		t.Errorf("Keys.Up = %#v, want default [\"up\", \"k\"]", cfg.Keys.Up)
+	}
+}
