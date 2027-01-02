@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.5] - 2027-01-01
+
+### Fixed
+- Fixed binary viewer upward-scroll offset alignment by removing a double division.
+- Merged `platform` key bindings, honored empty arrays (`[]`) to disable actions, normalized `space`, and resolved `boot` and `open` per view.
+- Replaced the leaking OSC 11 background stdin goroutine with a non-leaking `unix.Poll` reader deferred to TUI startup.
+- Reloaded Chroma styles live when the terminal theme changes.
+- Cached Android emulator serials (invalidating only on transport errors), root checks per `(avd, serial)`, and APK labels with a 16 MiB cap.
+- Reused already-mounted Finder WebDAV roots instead of remounting.
+- Restricted tick simulator refreshes to `SimulatorListView`, read `PreviewPath()` for SVG warnings, and fixed composite primary key detection.
+
+### Changed
+- Switched Homebrew formula generation to the prebuilt universal `darwin_all` macOS archive.
+- Moved lint CI to `macos-latest`.
+
 ## [1.3.4] - 2026-12-22
 
 ### Fixed
