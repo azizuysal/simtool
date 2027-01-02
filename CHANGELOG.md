@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.6] - 2027-01-01
+
+### Changed
+- Updated Bubble Tea to v2.4.2, Lip Gloss to v2.1.2, `charmbracelet/x/ansi` to v0.12.4, and supporting indirect dependencies including OSC control-character filtering and sixel/kitty image size limits.
+
 ## [1.3.5] - 2027-01-01
 
 ### Fixed
